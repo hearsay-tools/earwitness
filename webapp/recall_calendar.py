@@ -258,9 +258,16 @@ class CalendarClient:
             "PUT",
             f"{_MEETING_PATH}{meeting_id}/",
             json={"override_should_record": override},
+            _not_found_message=(
+                "That meeting was no longer found in Recall Calendar. "
+                "Refresh the page and try again."
+            ),
         )
         meeting = self._require_object(payload, "calendar meeting")
-        if meeting.get("override_should_record") is not override:
+        if (
+            "override_should_record" not in meeting
+            or meeting["override_should_record"] is not override
+        ):
             raise CalendarError(
                 "The meeting recording override could not be verified. Please try again."
             )
@@ -276,6 +283,7 @@ class CalendarClient:
         url: str,
         *,
         _can_refresh: bool = True,
+        _not_found_message: str | None = None,
         **kwargs: Any,
     ) -> Any:
         if self._token is None:
@@ -288,8 +296,14 @@ class CalendarClient:
         )
         if response.status_code == 401 and _can_refresh:
             self.authenticate()
-            return self._user_request(method, url, _can_refresh=False, **kwargs)
-        return self._decode_response(response)
+            return self._user_request(
+                method,
+                url,
+                _can_refresh=False,
+                _not_found_message=_not_found_message,
+                **kwargs,
+            )
+        return self._decode_response(response, not_found_message=_not_found_message)
 
     def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         return self._decode_response(self._send(method, url, **kwargs))
@@ -307,7 +321,9 @@ class CalendarClient:
             ) from exc
 
     @staticmethod
-    def _decode_response(response: httpx.Response) -> Any:
+    def _decode_response(
+        response: httpx.Response, *, not_found_message: str | None = None
+    ) -> Any:
         if response.status_code == 429:
             raise CalendarError(
                 "Recall Calendar received too many requests. Please wait and try again."
@@ -316,11 +332,8 @@ class CalendarClient:
             raise CalendarError(
                 "Calendar authorization expired. Please reconnect your calendar."
             )
-        if response.status_code == 404:
-            raise CalendarError(
-                "That meeting was no longer found in Recall Calendar. "
-                "Refresh the page and try again."
-            )
+        if response.status_code == 404 and not_found_message:
+            raise CalendarError(not_found_message)
         if response.status_code >= 500:
             raise CalendarError(
                 "Recall Calendar is temporarily unavailable. Please try again later."

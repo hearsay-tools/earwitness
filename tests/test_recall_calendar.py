@@ -720,6 +720,25 @@ def test_set_meeting_override_rejects_unapplied_response(
             client.set_meeting_override(meeting_id, True)
 
 
+def test_set_meeting_override_rejects_missing_field_on_reset(
+    recall_config: RecallConfig,
+) -> None:
+    meeting_id = "f4c7ee28-c79d-4a61-9928-2c9815ce7260"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/authenticate/"):
+            return httpx.Response(200, json={"token": "calendar-token"})
+        return httpx.Response(200, json={"id": meeting_id})
+
+    with CalendarClient(
+        "local-identity",
+        config=recall_config,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(CalendarError, match="could not be verified"):
+            client.set_meeting_override(meeting_id, None)
+
+
 @pytest.mark.parametrize(
     "meeting_id",
     ["", "../user", "a/b", "id?x=1", "id#frag", "has space", "zażółć"],
@@ -763,3 +782,23 @@ def test_set_meeting_override_maps_404_to_safe_message(
 
     assert "no longer found" in str(caught.value).lower()
     assert "private missing meeting detail" not in str(caught.value)
+
+
+def test_non_meeting_404_keeps_generic_calendar_error(
+    recall_config: RecallConfig,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/authenticate/"):
+            return httpx.Response(200, json={"token": "calendar-token"})
+        return httpx.Response(404, text="private missing user detail")
+
+    with CalendarClient(
+        "local-identity",
+        config=recall_config,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(CalendarError) as caught:
+            client.get_user()
+
+    assert "meeting" not in str(caught.value).lower()
+    assert "private missing user detail" not in str(caught.value)
