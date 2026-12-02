@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from types import TracebackType
 from typing import Any, Self
 
@@ -62,6 +63,13 @@ MODE_PREFERENCES: dict[str, dict[str, bool]] = {
 
 _MEETING_PATH = "/calendar/meetings/"
 _MAX_MEETING_PAGES = 100
+_MEETING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def is_valid_meeting_id(meeting_id: str) -> bool:
+    """Ensure a calendar meeting ID is a single safe Recall path segment."""
+
+    return isinstance(meeting_id, str) and bool(_MEETING_ID_RE.fullmatch(meeting_id))
 
 
 def recording_mode(preferences: dict) -> str:
@@ -238,6 +246,33 @@ class CalendarClient:
             next_url = self._consume_meeting_page(payload, meetings)
         return meetings
 
+    def set_meeting_override(self, meeting_id: str, override: bool | None) -> dict:
+        """Set or clear Recall's manual recording override for one calendar meeting."""
+
+        if not is_valid_meeting_id(meeting_id):
+            raise ValueError("Invalid calendar meeting ID.")
+        if override is not None and not isinstance(override, bool):
+            raise ValueError("Meeting override must be True, False, or None.")
+
+        payload = self._user_request(
+            "PUT",
+            f"{_MEETING_PATH}{meeting_id}/",
+            json={"override_should_record": override},
+            _not_found_message=(
+                "That meeting was no longer found in Recall Calendar. "
+                "Refresh the page and try again."
+            ),
+        )
+        meeting = self._require_object(payload, "calendar meeting")
+        if (
+            "override_should_record" not in meeting
+            or meeting["override_should_record"] is not override
+        ):
+            raise CalendarError(
+                "The meeting recording override could not be verified. Please try again."
+            )
+        return meeting
+
     def _workspace_request(self, method: str, url: str, **kwargs: Any) -> Any:
         headers = {"Authorization": f"Token {self.config.api_key}"}
         return self._request(method, url, headers=headers, **kwargs)
@@ -248,6 +283,7 @@ class CalendarClient:
         url: str,
         *,
         _can_refresh: bool = True,
+        _not_found_message: str | None = None,
         **kwargs: Any,
     ) -> Any:
         if self._token is None:
@@ -260,8 +296,14 @@ class CalendarClient:
         )
         if response.status_code == 401 and _can_refresh:
             self.authenticate()
-            return self._user_request(method, url, _can_refresh=False, **kwargs)
-        return self._decode_response(response)
+            return self._user_request(
+                method,
+                url,
+                _can_refresh=False,
+                _not_found_message=_not_found_message,
+                **kwargs,
+            )
+        return self._decode_response(response, not_found_message=_not_found_message)
 
     def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         return self._decode_response(self._send(method, url, **kwargs))
@@ -279,7 +321,9 @@ class CalendarClient:
             ) from exc
 
     @staticmethod
-    def _decode_response(response: httpx.Response) -> Any:
+    def _decode_response(
+        response: httpx.Response, *, not_found_message: str | None = None
+    ) -> Any:
         if response.status_code == 429:
             raise CalendarError(
                 "Recall Calendar received too many requests. Please wait and try again."
@@ -288,6 +332,8 @@ class CalendarClient:
             raise CalendarError(
                 "Calendar authorization expired. Please reconnect your calendar."
             )
+        if response.status_code == 404 and not_found_message:
+            raise CalendarError(not_found_message)
         if response.status_code >= 500:
             raise CalendarError(
                 "Recall Calendar is temporarily unavailable. Please try again later."

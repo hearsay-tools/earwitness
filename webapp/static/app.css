@@ -796,12 +796,27 @@ pre.log {
   border-bottom: 1px solid var(--line);
 }
 .calendar-meeting:last-child { border-bottom: 0; }
+.calendar-meeting > div:first-child { min-inline-size: 0; }
+.calendar-meeting h3 { overflow-wrap: anywhere; }
 .calendar-meeting p { color: var(--ink-3); font-size: 12px; margin: 0; }
+.calendar-meeting-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
 .calendar-meeting-status {
-  text-align: right;
+  text-align: end;
   display: flex;
   gap: var(--s1);
   justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.calendar-meeting-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
   flex-wrap: wrap;
 }
 .calendar-section .btn { min-height: 44px; }
@@ -924,8 +939,15 @@ pre.log {
   .empty { padding: var(--s6) var(--s4); }
   .mode-grid { grid-template-columns: 1fr; }
   .mode-option { min-height: 64px; }
-  .calendar-meeting { padding: var(--s3) var(--s4); align-items: start; }
-  .calendar-meeting-status { text-align: left; }
+  .calendar-meeting {
+    grid-template-columns: 1fr;
+    gap: var(--s3);
+    padding-block: var(--s3);
+    padding-inline: var(--s4);
+    align-items: start;
+  }
+  .calendar-meeting-controls { justify-content: flex-start; gap: var(--s2); }
+  .calendar-meeting-status { justify-content: flex-start; text-align: start; }
 
   /* Tabele stają się kartami. Osiem kolumn nie zmieści się na 360 px,
      a poziomy scroll na liście wyników to porażka, nie kompromis. */
@@ -960,7 +982,7 @@ pre.log {
 
 @media (max-width: 420px) {
   .calendar-meeting { grid-template-columns: 1fr; gap: var(--s2); }
-  .calendar-section form > .btn { width: 100%; white-space: normal; }
+  .calendar-section form:not(.calendar-meeting-actions) > .btn { width: 100%; white-space: normal; }
 }
 
 /* =========================================================================
