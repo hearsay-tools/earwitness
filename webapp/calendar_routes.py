@@ -26,7 +26,12 @@ from webapp.calendar_identity import (
 from webapp.config import settings
 from webapp.db import get_session
 from webapp.models import CalendarOAuthAttempt, User, utcnow
-from webapp.recall_calendar import CalendarClient, CalendarError, recording_mode
+from webapp.recall_calendar import (
+    CalendarClient,
+    CalendarError,
+    is_valid_meeting_id,
+    recording_mode,
+)
 
 router = APIRouter()
 templates = Jinja2Templates(
@@ -43,6 +48,11 @@ _GOOGLE_SCOPES = (
     "https://www.googleapis.com/auth/userinfo.email"
 )
 _SUPPORTED_MODES = frozenset(("off", "external", "internal", "all"))
+_MEETING_OVERRIDES: dict[str, bool | None] = {
+    "record": True,
+    "skip": False,
+    "auto": None,
+}
 
 
 def _secured(response: Response) -> Response:
@@ -106,6 +116,7 @@ def _dt_label(value: object) -> str:
 
 templates.env.filters["calendar_dt"] = _dt_label
 templates.env.filters["platform"] = labels.platform
+templates.env.globals["valid_meeting_id"] = is_valid_meeting_id
 
 
 def _page_context(
@@ -501,6 +512,63 @@ def calendar_preferences(
         identity.pending_mode = None
         session.commit()
     return _redirect(request, "success", "Recording preference saved.")
+
+
+@router.post("/calendar/meetings/{meeting_id}/override")
+def calendar_meeting_override(
+    request: Request,
+    meeting_id: str,
+    csrf_token: str = Form(""),
+    override: str = Form(""),
+    session: Session = Depends(get_session),
+) -> Response:
+    if not _valid_csrf(request, csrf_token):
+        return _redirect(
+            request, "error", "That form expired. Reload the page and try again."
+        )
+    if not settings.recall_calendar_configured:
+        return _redirect(
+            request,
+            "error",
+            "Calendar setup is unavailable. Ask an administrator for help.",
+        )
+    if not is_valid_meeting_id(meeting_id):
+        return _redirect(request, "error", "That calendar meeting is invalid.")
+    if override not in _MEETING_OVERRIDES:
+        return _redirect(request, "error", "Choose a supported meeting override.")
+    identity = find_identity(session, request.state.user)
+    if identity is None:
+        return _redirect(
+            request,
+            "error",
+            "Connect Google Calendar before changing meeting overrides.",
+        )
+
+    desired = _MEETING_OVERRIDES[override]
+    try:
+        with CalendarClient(identity.external_id) as calendar:
+            updated = calendar.set_meeting_override(meeting_id, desired)
+    except CalendarError as exc:
+        return _redirect(request, "error", str(exc))
+
+    if desired is True:
+        if updated.get("will_record") is False:
+            message = (
+                "Manual recording saved, though Recall marks this meeting as "
+                "ineligible to record."
+            )
+        elif updated.get("bot_id"):
+            message = "Bot scheduled for this meeting."
+        else:
+            message = (
+                "Manual recording enabled. Recall may take a moment to "
+                "schedule the bot."
+            )
+    elif desired is False:
+        message = "Manual skip saved for this meeting."
+    else:
+        message = "Meeting reset to follow your automatic recording choice."
+    return _redirect(request, "success", message)
 
 
 @router.post("/calendar/disconnect")

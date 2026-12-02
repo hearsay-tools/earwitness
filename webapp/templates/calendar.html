@@ -139,23 +139,57 @@
   {% if meetings %}
   <div class="calendar-meetings">
     {% for meeting in meetings %}
+    {% set meeting_title = meeting.title or 'Untitled meeting' %}
     <article class="calendar-meeting">
       <div>
-        <h3>{{ meeting.title or 'Untitled meeting' }}</h3>
+        <h3>{{ meeting_title }}</h3>
         <p>{{ meeting.start_time | calendar_dt }} · {{ meeting.meeting_platform | platform }}</p>
       </div>
-      <div class="calendar-meeting-status">
-        {% if meeting.bot_id %}
-          <span class="badge b-cal-scheduled">Bot scheduled</span>
-        {% endif %}
-        {% if meeting.override_should_record is sameas false %}
-          <span class="badge b-no_recording">Manual skip</span>
-        {% elif meeting.override_should_record is sameas true %}
-          <span class="badge b-queued">Manual recording</span>
-        {% elif meeting.will_record and not meeting.bot_id %}
-          <span class="badge b-queued">Scheduling</span>
-        {% elif not meeting.bot_id %}
-          <span class="badge b-cal-unscheduled">Not scheduled</span>
+      <div class="calendar-meeting-controls">
+        <div class="calendar-meeting-status">
+          {% if meeting.bot_id %}
+            <span class="badge b-cal-scheduled">Bot scheduled</span>
+          {% endif %}
+          {% if meeting.override_should_record is sameas false %}
+            <span class="badge b-no_recording">Manual skip</span>
+          {% elif meeting.override_should_record is sameas true %}
+            <span class="badge b-queued">Manual recording</span>
+          {% elif meeting.will_record and not meeting.bot_id %}
+            <span class="badge b-queued">Scheduling</span>
+          {% elif not meeting.bot_id %}
+            <span class="badge b-cal-unscheduled">Not scheduled</span>
+          {% endif %}
+        </div>
+        {% if valid_meeting_id(meeting.id) %}
+        <form method="post"
+              action="/calendar/meetings/{{ meeting.id }}/override"
+              data-busy-form
+              class="calendar-meeting-actions">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {% if meeting.override_should_record is sameas true %}
+            <button class="btn btn-line" name="override" value="skip"
+                    data-busy-label="Saving…"
+                    aria-label="Skip {{ meeting_title }}">Skip</button>
+            <button class="btn btn-line" name="override" value="auto"
+                    data-busy-label="Saving…"
+                    aria-label="Reset {{ meeting_title }} to automatic recording">Reset</button>
+          {% elif meeting.override_should_record is sameas false %}
+            <button class="btn btn-line" name="override" value="record"
+                    data-busy-label="Saving…"
+                    aria-label="Record {{ meeting_title }}">Record</button>
+            <button class="btn btn-line" name="override" value="auto"
+                    data-busy-label="Saving…"
+                    aria-label="Reset {{ meeting_title }} to automatic recording">Reset</button>
+          {% elif meeting.will_record %}
+            <button class="btn btn-line" name="override" value="skip"
+                    data-busy-label="Saving…"
+                    aria-label="Skip {{ meeting_title }}">Skip</button>
+          {% else %}
+            <button class="btn btn-line" name="override" value="record"
+                    data-busy-label="Saving…"
+                    aria-label="Record {{ meeting_title }}">Record</button>
+          {% endif %}
+        </form>
         {% endif %}
       </div>
     </article>

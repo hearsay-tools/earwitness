@@ -65,9 +65,13 @@ class RecallFixture:
         self.connected = False
         self.preferences = _preferences()
         self.fail_update = False
+        self.fail_override = False
+        self.override_not_found = False
+        self.override_ineligible = False
         self.fail_authenticate = False
         self.fail_reads = False
         self.requests: list[httpx.Request] = []
+        self.override_updates: list[tuple[str, bool | None]] = []
         self.upcoming_meetings: list[dict] | None = None
 
     def user(self, external_id: str = "stable-external") -> dict:
@@ -89,10 +93,15 @@ class RecallFixture:
         }
 
     def meeting(
-        self, *, bot_id: str | None = None, override=None, will_record: bool = True
+        self,
+        *,
+        meeting_id: str = "calendar-meeting-id",
+        bot_id: str | None = None,
+        override=None,
+        will_record: bool = True,
     ) -> dict:
         return {
-            "id": "calendar-meeting-id",
+            "id": meeting_id,
             "override_should_record": override,
             "title": "Customer planning",
             "description": "",
@@ -140,6 +149,34 @@ class RecallFixture:
                 self.meeting(bot_id="pending-removal-bot", override=False),
             ]
             return httpx.Response(200, json=meetings)
+        meeting_match = re.search(r"/calendar/meetings/([^/]+)/$", path)
+        if meeting_match and request.method == "PUT":
+            if self.override_not_found:
+                return httpx.Response(404, text="private missing meeting")
+            if self.fail_override:
+                return httpx.Response(503, text="private override error")
+            meeting_id = meeting_match.group(1)
+            body = json.loads(request.content)
+            desired = body["override_should_record"]
+            self.override_updates.append((meeting_id, desired))
+            target = None
+            for item in self.upcoming_meetings or []:
+                if item["id"] == meeting_id:
+                    target = item
+                    break
+            if target is None:
+                target = self.meeting(meeting_id=meeting_id)
+            target["override_should_record"] = desired
+            if desired is True:
+                target["will_record"] = not self.override_ineligible
+            elif desired is False:
+                target["will_record"] = False
+            else:
+                target["will_record"] = bool(
+                    self.preferences.get("record_external")
+                    or self.preferences.get("record_internal")
+                )
+            return httpx.Response(200, json=target)
         if path.endswith("/calendar/user/") and request.method == "PUT":
             if self.fail_update:
                 return httpx.Response(503, text="private upstream detail")
@@ -738,6 +775,7 @@ def test_calendar_page_ignores_forged_success_query(client, recall):
     [
         ("/calendar/connect", {"mode": "all"}),
         ("/calendar/preferences", {"mode": "all"}),
+        ("/calendar/meetings/calendar-meeting-id/override", {"override": "record"}),
         ("/calendar/disconnect", {}),
     ],
 )
@@ -826,3 +864,158 @@ def test_first_login_opens_calendar_unless_a_safe_intent_was_explicit(
 
     assert completed.status_code == 302
     assert completed.headers["location"] == target
+
+
+def test_meeting_override_record_skip_and_reset_roundtrip(client, session, recall):
+    user = _dev_user(session)
+    ensure_identity(session, user, workspace_users=[])
+    recall.connected = True
+    meeting_id = "f4c7ee28-c79d-4a61-9928-2c9815ce7260"
+    recall.upcoming_meetings = [
+        recall.meeting(
+            meeting_id=meeting_id, bot_id=None, override=None, will_record=False
+        )
+    ]
+
+    page = client.get("/calendar", headers=HTML)
+    action = f"/calendar/meetings/{meeting_id}/override"
+    token = _csrf(page.text, action)
+    assert 'name="override" value="record"' in page.text
+    assert 'name="override" value="auto"' not in page.text
+
+    record_resp = client.post(
+        action,
+        data={"csrf_token": token, "override": "record"},
+        follow_redirects=False,
+    )
+    assert record_resp.status_code == 303
+    assert record_resp.headers["location"] == "/calendar"
+    assert record_resp.headers["cache-control"] == "no-store"
+    after_record = client.get("/calendar", headers=HTML)
+    assert "Manual recording enabled" in after_record.text
+    assert "Manual recording" in after_record.text
+    assert 'name="override" value="skip"' in after_record.text
+    assert 'name="override" value="auto"' in after_record.text
+
+    skip_resp = client.post(
+        action,
+        data={"csrf_token": token, "override": "skip"},
+        follow_redirects=False,
+    )
+    assert skip_resp.status_code == 303
+    after_skip = client.get("/calendar", headers=HTML)
+    assert "Manual skip saved" in after_skip.text
+    assert "Manual skip" in after_skip.text
+    assert 'name="override" value="record"' in after_skip.text
+    assert 'name="override" value="auto"' in after_skip.text
+
+    reset_resp = client.post(
+        action,
+        data={"csrf_token": token, "override": "auto"},
+        follow_redirects=False,
+    )
+    assert reset_resp.status_code == 303
+    after_reset = client.get("/calendar", headers=HTML)
+    assert (
+        "Meeting reset to follow your automatic recording choice." in after_reset.text
+    )
+    assert "Not scheduled" in after_reset.text
+    assert 'name="override" value="record"' in after_reset.text
+    assert 'name="override" value="auto"' not in after_reset.text
+
+    assert recall.override_updates == [
+        (meeting_id, True),
+        (meeting_id, False),
+        (meeting_id, None),
+    ]
+
+
+def test_meeting_override_reports_ineligible_meeting_honestly(client, session, recall):
+    user = _dev_user(session)
+    ensure_identity(session, user, workspace_users=[])
+    recall.connected = True
+    recall.override_ineligible = True
+    meeting_id = "ineligible-meeting-1"
+    recall.upcoming_meetings = [
+        recall.meeting(
+            meeting_id=meeting_id, bot_id=None, override=None, will_record=False
+        )
+    ]
+
+    page = client.get("/calendar", headers=HTML)
+    action = f"/calendar/meetings/{meeting_id}/override"
+    token = _csrf(page.text, action)
+
+    response = client.post(
+        action,
+        data={"csrf_token": token, "override": "record"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    rendered = client.get("/calendar", headers=HTML)
+    assert "ineligible to record" in rendered.text
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected_snippet", "secret"),
+    [
+        ("fail_override", "temporarily unavailable", "private override error"),
+        ("override_not_found", "no longer found", "private missing meeting"),
+    ],
+)
+def test_meeting_override_upstream_error_shows_safe_flash(
+    client, session, recall, flag, expected_snippet, secret
+):
+    user = _dev_user(session)
+    ensure_identity(session, user, workspace_users=[])
+    recall.connected = True
+    setattr(recall, flag, True)
+    meeting_id = "calendar-meeting-id"
+    recall.upcoming_meetings = [
+        recall.meeting(
+            meeting_id=meeting_id, bot_id=None, override=None, will_record=False
+        )
+    ]
+
+    page = client.get("/calendar", headers=HTML)
+    action = f"/calendar/meetings/{meeting_id}/override"
+    token = _csrf(page.text, action)
+
+    response = client.post(
+        action,
+        data={"csrf_token": token, "override": "record"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    rendered = client.get("/calendar", headers=HTML)
+    assert expected_snippet in rendered.text.lower()
+    assert secret not in rendered.text
+
+
+def test_meeting_override_rejects_invalid_choice_and_missing_identity(
+    client, session, recall
+):
+    page = client.get("/calendar", headers=HTML)
+    token = _csrf(page.text, "/calendar/connect")
+
+    no_identity = client.post(
+        "/calendar/meetings/calendar-meeting-id/override",
+        data={"csrf_token": token, "override": "record"},
+        follow_redirects=False,
+    )
+    assert no_identity.status_code == 303
+    rendered = client.get("/calendar", headers=HTML)
+    assert "Connect Google Calendar before changing meeting overrides." in rendered.text
+    assert recall.override_updates == []
+
+    user = _dev_user(session)
+    ensure_identity(session, user, workspace_users=[])
+    invalid_choice = client.post(
+        "/calendar/meetings/calendar-meeting-id/override",
+        data={"csrf_token": token, "override": "bogus"},
+        follow_redirects=False,
+    )
+    assert invalid_choice.status_code == 303
+    rendered = client.get("/calendar", headers=HTML)
+    assert "Choose a supported meeting override." in rendered.text
+    assert recall.override_updates == []

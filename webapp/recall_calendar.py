@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from types import TracebackType
 from typing import Any, Self
 
@@ -62,6 +63,13 @@ MODE_PREFERENCES: dict[str, dict[str, bool]] = {
 
 _MEETING_PATH = "/calendar/meetings/"
 _MAX_MEETING_PAGES = 100
+_MEETING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def is_valid_meeting_id(meeting_id: str) -> bool:
+    """Ensure a calendar meeting ID is a single safe Recall path segment."""
+
+    return isinstance(meeting_id, str) and bool(_MEETING_ID_RE.fullmatch(meeting_id))
 
 
 def recording_mode(preferences: dict) -> str:
@@ -238,6 +246,26 @@ class CalendarClient:
             next_url = self._consume_meeting_page(payload, meetings)
         return meetings
 
+    def set_meeting_override(self, meeting_id: str, override: bool | None) -> dict:
+        """Set or clear Recall's manual recording override for one calendar meeting."""
+
+        if not is_valid_meeting_id(meeting_id):
+            raise ValueError("Invalid calendar meeting ID.")
+        if override is not None and not isinstance(override, bool):
+            raise ValueError("Meeting override must be True, False, or None.")
+
+        payload = self._user_request(
+            "PUT",
+            f"{_MEETING_PATH}{meeting_id}/",
+            json={"override_should_record": override},
+        )
+        meeting = self._require_object(payload, "calendar meeting")
+        if meeting.get("override_should_record") is not override:
+            raise CalendarError(
+                "The meeting recording override could not be verified. Please try again."
+            )
+        return meeting
+
     def _workspace_request(self, method: str, url: str, **kwargs: Any) -> Any:
         headers = {"Authorization": f"Token {self.config.api_key}"}
         return self._request(method, url, headers=headers, **kwargs)
@@ -287,6 +315,11 @@ class CalendarClient:
         if response.status_code == 401:
             raise CalendarError(
                 "Calendar authorization expired. Please reconnect your calendar."
+            )
+        if response.status_code == 404:
+            raise CalendarError(
+                "That meeting was no longer found in Recall Calendar. "
+                "Refresh the page and try again."
             )
         if response.status_code >= 500:
             raise CalendarError(

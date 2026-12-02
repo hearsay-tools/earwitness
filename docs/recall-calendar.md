@@ -58,9 +58,12 @@ restriction on host status, recurrence or invitation acceptance. **External** is
 relative to the meeting host, not necessarily your company.
 
 Explicit per-meeting overrides in Recall take precedence, including when Off is
-selected. This page shows overrides but does not edit them. Other connected
-users may still need a shared bot. Do not delete workspace bots to turn off one
-user's automatic recording.
+selected. Each upcoming meeting row lets you set a manual override (**Record**
+or **Skip**) or **Reset** it back to your automatic recording rule (`PUT
+/api/v1/calendar/meetings/{id}/` with `override_should_record: true | false |
+null`). Eligible events still require a supported meeting link and start/end
+times. Other connected users may still need a shared bot. Do not delete
+workspace bots to turn off one user's automatic recording.
 
 Existing combinations outside these presets display **Custom**. Reconnect keeps
 preferences; selecting and saving a preset explicitly replaces the six recording
@@ -145,4 +148,5 @@ establish that a real bot joins or records. Keep these acceptance criteria open.
 - [Recording preferences and deduplication](https://docs.recall.ai/docs/calendar-v1-recording-preferences)
 - [Calendar V1 FAQ](https://docs.recall.ai/docs/calendar-v1-faq)
 - [Calendar user API](https://docs.recall.ai/reference/calendar_user_retrieve)
+- [Calendar meeting override API](https://docs.recall.ai/reference/calendar_meetings_update)
 - [Calendar users lookup](https://docs.recall.ai/reference/calendar_users_list)
